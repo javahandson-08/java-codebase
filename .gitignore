@@ -1,0 +1,28 @@
+# Build output
+target/
+build/
+out/
+*.class
+
+# Benchmark output
+results/
+*.aot
+*.jsa
+
+# IDE / OS
+.idea/
+*.iml
+.vscode/
+.settings/
+.project
+.classpath
+.DS_Store
+Thumbs.db
+
+# Secrets - never commit
+.env
+*.env
+*.pem
+*.key
+*.p12
+*.jks
