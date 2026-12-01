@@ -10,6 +10,6 @@ public class CustomerMapper {
     }
 
     public String formatAddress(AddressDto address) {
-        return address.getStreet() + ", " + address.getCity() + " " + address.getPostcode();
+        return address.street() + ", " + address.city() + " " + address.postcode();
     }
 }

@@ -129,7 +129,7 @@ class CustomerServiceTest {
         CustomerDto dto = service.registerCustomer(
                 new RegistrationRequest("Erin", "erin@example.com", "long-enough-password", false));
 
-        assertEquals(9L, dto.getId());
+        assertEquals(9L, dto.id());
         verify(eventPublisher).publish(any(CustomerCreatedEvent.class));
     }
 
@@ -169,6 +169,6 @@ class CustomerServiceTest {
         CustomerDto dto = service.registerCustomer(
                 new RegistrationRequest(paddedName, "gus@example.com", "long-enough-password", false));
 
-        assertFalse(dto.getFullName().startsWith(" "));
+        assertFalse(dto.fullName().startsWith(" "));
     }
 }
