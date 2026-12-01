@@ -1,0 +1,316 @@
+diff --git a/src/main/java/com/example/shop/customer/CustomerMapper.java b/src/main/java/com/example/shop/customer/CustomerMapper.java
+index 37bb32a..727a33d 100644
+--- a/src/main/java/com/example/shop/customer/CustomerMapper.java
++++ b/src/main/java/com/example/shop/customer/CustomerMapper.java
+@@ -10,6 +10,6 @@ public class CustomerMapper {
+     }
+ 
+     public String formatAddress(AddressDto address) {
+-        return address.getStreet() + ", " + address.getCity() + " " + address.getPostcode();
++        return address.street() + ", " + address.city() + " " + address.postcode();
+     }
+ }
+diff --git a/src/main/java/com/example/shop/customer/CustomerService.java b/src/main/java/com/example/shop/customer/CustomerService.java
+index 66103b1..b46a107 100644
+--- a/src/main/java/com/example/shop/customer/CustomerService.java
++++ b/src/main/java/com/example/shop/customer/CustomerService.java
+@@ -40,7 +40,7 @@ public class CustomerService {
+ 
+     public CustomerDto registerCustomer(RegistrationRequest req) {
+         validateRegistrationRequest(req);
+-        assertEmailNotTaken(normalizeEmail(req.getEmail()));
++        assertEmailNotTaken(normalizeEmail(req.email()));
+         Customer saved = persistCustomer(req);
+         publishCustomerCreatedEvent(saved);
+         sendWelcomeEmail(saved);
+@@ -51,16 +51,16 @@ public class CustomerService {
+         if (req == null) {
+             throw new IllegalArgumentException("Request must not be null");
+         }
+-        if (req.getFullName() == null || req.getFullName().isBlank()) {
++        if (req.fullName() == null || req.fullName().isBlank()) {
+             throw new ValidationException("Full name is required");
+         }
+-        if (req.getFullName().trim().length() > 100) {
++        if (req.fullName().trim().length() > 100) {
+             throw new ValidationException("Full name must be at most 100 characters");
+         }
+-        if (req.getEmail() == null || !req.getEmail().contains("@")) {
++        if (req.email() == null || !req.email().contains("@")) {
+             throw new ValidationException("A valid email is required");
+         }
+-        if (req.getPassword() == null || req.getPassword().length() < 12) {
++        if (req.password() == null || req.password().length() < 12) {
+             throw new ValidationException("Password must be at least 12 characters");
+         }
+     }
+@@ -79,10 +79,10 @@ public class CustomerService {
+ 
+     private Customer persistCustomer(RegistrationRequest req) {
+         Customer customer = new Customer();
+-        customer.setFullName(req.getFullName().trim());
+-        customer.setEmail(normalizeEmail(req.getEmail()));
+-        customer.setPasswordHash(passwordHasher.hash(req.getPassword()));
+-        customer.setMarketingOptIn(req.isMarketingOptIn());
++        customer.setFullName(req.fullName().trim());
++        customer.setEmail(normalizeEmail(req.email()));
++        customer.setPasswordHash(passwordHasher.hash(req.password()));
++        customer.setMarketingOptIn(req.marketingOptIn());
+         customer.setStatus(CustomerStatus.PENDING_VERIFICATION);
+         customer.setCreatedAt(Instant.now(clock));
+         Customer saved = customerRepository.save(customer);
+diff --git a/src/main/java/com/example/shop/dto/AddressDto.java b/src/main/java/com/example/shop/dto/AddressDto.java
+index 2493827..77a57ad 100644
+--- a/src/main/java/com/example/shop/dto/AddressDto.java
++++ b/src/main/java/com/example/shop/dto/AddressDto.java
+@@ -1,48 +1,4 @@
+ package com.example.shop.dto;
+ 
+-import java.util.Objects;
+-
+-public final class AddressDto {
+-
+-    private final String street;
+-    private final String city;
+-    private final String postcode;
+-
+-    public AddressDto(String street, String city, String postcode) {
+-        this.street = street;
+-        this.city = city;
+-        this.postcode = postcode;
+-    }
+-
+-    public String getStreet() {
+-        return street;
+-    }
+-
+-    public String getCity() {
+-        return city;
+-    }
+-
+-    public String getPostcode() {
+-        return postcode;
+-    }
+-
+-    @Override
+-    public boolean equals(Object o) {
+-        if (this == o) return true;
+-        if (!(o instanceof AddressDto)) return false;
+-        AddressDto that = (AddressDto) o;
+-        return Objects.equals(street, that.street)
+-                && Objects.equals(city, that.city)
+-                && Objects.equals(postcode, that.postcode);
+-    }
+-
+-    @Override
+-    public int hashCode() {
+-        return Objects.hash(street, city, postcode);
+-    }
+-
+-    @Override
+-    public String toString() {
+-        return "AddressDto{street='" + street + "', city='" + city + "', postcode='" + postcode + "'}";
+-    }
++public record AddressDto(String street, String city, String postcode) {
+ }
+diff --git a/src/main/java/com/example/shop/dto/CustomerDto.java b/src/main/java/com/example/shop/dto/CustomerDto.java
+index 607e7d2..ceed111 100644
+--- a/src/main/java/com/example/shop/dto/CustomerDto.java
++++ b/src/main/java/com/example/shop/dto/CustomerDto.java
+@@ -1,48 +1,4 @@
+ package com.example.shop.dto;
+ 
+-import java.util.Objects;
+-
+-public final class CustomerDto {
+-
+-    private final Long id;
+-    private final String fullName;
+-    private final String email;
+-
+-    public CustomerDto(Long id, String fullName, String email) {
+-        this.id = id;
+-        this.fullName = fullName;
+-        this.email = email;
+-    }
+-
+-    public Long getId() {
+-        return id;
+-    }
+-
+-    public String getFullName() {
+-        return fullName;
+-    }
+-
+-    public String getEmail() {
+-        return email;
+-    }
+-
+-    @Override
+-    public boolean equals(Object o) {
+-        if (this == o) return true;
+-        if (!(o instanceof CustomerDto)) return false;
+-        CustomerDto that = (CustomerDto) o;
+-        return Objects.equals(id, that.id)
+-                && Objects.equals(fullName, that.fullName)
+-                && Objects.equals(email, that.email);
+-    }
+-
+-    @Override
+-    public int hashCode() {
+-        return Objects.hash(id, fullName, email);
+-    }
+-
+-    @Override
+-    public String toString() {
+-        return "CustomerDto{id=" + id + ", fullName='" + fullName + "', email='" + email + "'}";
+-    }
++public record CustomerDto(Long id, String fullName, String email) {
+ }
+diff --git a/src/main/java/com/example/shop/dto/MoneyDto.java b/src/main/java/com/example/shop/dto/MoneyDto.java
+index fc232b4..3359620 100644
+--- a/src/main/java/com/example/shop/dto/MoneyDto.java
++++ b/src/main/java/com/example/shop/dto/MoneyDto.java
+@@ -2,25 +2,12 @@ package com.example.shop.dto;
+ 
+ import java.math.BigDecimal;
+ import java.math.RoundingMode;
+-import java.util.Objects;
+ 
+ /** Amount plus currency. Always stored with two decimal places. */
+-public final class MoneyDto {
++public record MoneyDto(BigDecimal amount, String currency) {
+ 
+-    private final BigDecimal amount;
+-    private final String currency;
+-
+-    public MoneyDto(BigDecimal amount, String currency) {
+-        this.amount = amount.setScale(2, RoundingMode.HALF_EVEN);
+-        this.currency = currency;
+-    }
+-
+-    public BigDecimal getAmount() {
+-        return amount;
+-    }
+-
+-    public String getCurrency() {
+-        return currency;
++    public MoneyDto {
++        amount = amount.setScale(2, RoundingMode.HALF_EVEN);
+     }
+ 
+     public MoneyDto plus(MoneyDto other) {
+@@ -30,19 +17,6 @@ public final class MoneyDto {
+         return new MoneyDto(amount.add(other.amount), currency);
+     }
+ 
+-    @Override
+-    public boolean equals(Object o) {
+-        if (this == o) return true;
+-        if (!(o instanceof MoneyDto)) return false;
+-        MoneyDto that = (MoneyDto) o;
+-        return Objects.equals(amount, that.amount) && Objects.equals(currency, that.currency);
+-    }
+-
+-    @Override
+-    public int hashCode() {
+-        return Objects.hash(amount, currency);
+-    }
+-
+     @Override
+     public String toString() {
+         return amount + " " + currency;
+diff --git a/src/main/java/com/example/shop/dto/RegistrationRequest.java b/src/main/java/com/example/shop/dto/RegistrationRequest.java
+index 0e07cbb..0bd8758 100644
+--- a/src/main/java/com/example/shop/dto/RegistrationRequest.java
++++ b/src/main/java/com/example/shop/dto/RegistrationRequest.java
+@@ -1,53 +1,8 @@
+ package com.example.shop.dto;
+ 
+-import java.util.Objects;
+-
+-public final class RegistrationRequest {
+-
+-    private final String fullName;
+-    private final String email;
+-    private final String password;
+-    private final boolean marketingOptIn;
+-
+-    public RegistrationRequest(String fullName, String email, String password, boolean marketingOptIn) {
+-        this.fullName = fullName;
+-        this.email = email;
+-        this.password = password;
+-        this.marketingOptIn = marketingOptIn;
+-    }
+-
+-    public String getFullName() {
+-        return fullName;
+-    }
+-
+-    public String getEmail() {
+-        return email;
+-    }
+-
+-    public String getPassword() {
+-        return password;
+-    }
+-
+-    public boolean isMarketingOptIn() {
+-        return marketingOptIn;
+-    }
+-
+-    @Override
+-    public boolean equals(Object o) {
+-        if (this == o) return true;
+-        if (!(o instanceof RegistrationRequest)) return false;
+-        RegistrationRequest that = (RegistrationRequest) o;
+-        return marketingOptIn == that.marketingOptIn
+-                && Objects.equals(fullName, that.fullName)
+-                && Objects.equals(email, that.email)
+-                && Objects.equals(password, that.password);
+-    }
+-
+-    @Override
+-    public int hashCode() {
+-        return Objects.hash(fullName, email, password, marketingOptIn);
+-    }
++public record RegistrationRequest(String fullName, String email, String password, boolean marketingOptIn) {
+ 
++    /** Never expose the password in logs. */
+     @Override
+     public String toString() {
+         return "RegistrationRequest{fullName='" + fullName + "', email='" + email
+diff --git a/src/test/java/com/example/shop/customer/CustomerServiceTest.java b/src/test/java/com/example/shop/customer/CustomerServiceTest.java
+index 12c7657..0601a32 100644
+--- a/src/test/java/com/example/shop/customer/CustomerServiceTest.java
++++ b/src/test/java/com/example/shop/customer/CustomerServiceTest.java
+@@ -129,7 +129,7 @@ class CustomerServiceTest {
+         CustomerDto dto = service.registerCustomer(
+                 new RegistrationRequest("Erin", "erin@example.com", "long-enough-password", false));
+ 
+-        assertEquals(9L, dto.getId());
++        assertEquals(9L, dto.id());
+         verify(eventPublisher).publish(any(CustomerCreatedEvent.class));
+     }
+ 
+@@ -169,6 +169,6 @@ class CustomerServiceTest {
+         CustomerDto dto = service.registerCustomer(
+                 new RegistrationRequest(paddedName, "gus@example.com", "long-enough-password", false));
+ 
+-        assertFalse(dto.getFullName().startsWith(" "));
++        assertFalse(dto.fullName().startsWith(" "));
+     }
+ }
+diff --git a/src/test/java/com/example/shop/dto/DtoTest.java b/src/test/java/com/example/shop/dto/DtoTest.java
+index 32dc7b6..cd96f7e 100644
+--- a/src/test/java/com/example/shop/dto/DtoTest.java
++++ b/src/test/java/com/example/shop/dto/DtoTest.java
+@@ -26,7 +26,7 @@ class DtoTest {
+     @Test
+     void moneyIsAlwaysScaledToTwoDecimals() {
+         MoneyDto money = new MoneyDto(new BigDecimal("10.005"), "GBP");
+-        assertEquals(new BigDecimal("10.00"), money.getAmount());
++        assertEquals(new BigDecimal("10.00"), money.amount());
+         assertEquals("10.00 GBP", money.toString());
+     }
+ 
