@@ -41,6 +41,69 @@ audit: model asked for getPayoutStatus {"payoutId":"PO-1042"}
 Your payout PO-1042 is on hold. Tool result: {"payoutId":"PO-1042","status":"ON_HOLD","reason":"bank asked for beneficiary name check"}
 ```
 
+## What the tests check
+
+### The idea in one minute
+
+An AI agent has two pieces:
+
+- **The model** only *suggests* the next step, for example "call getPayoutStatus with PO-1042" or "here is my final answer".
+- **The harness** is your Java code. It *decides* what actually happens: it runs the tool, blocks dangerous actions, handles errors and stops the loop when it runs too long.
+
+The tests prove the harness makes the right decision, whatever the model suggests.
+
+### Why a fake model?
+
+A real model costs money, needs an API key and gives slightly different answers every time, which makes tests flaky. The fake model is a few lines of Java that always reply the same way. We are not testing how smart the model is. We are testing the code around it.
+
+### The story both demos act out
+
+A customer asks: *"Why is my payout PO-1042 delayed?"*
+
+1. The harness sends the question to the model.
+2. The model replies: "call `getPayoutStatus` for PO-1042".
+3. The harness runs that tool, which returns `ON_HOLD: bank asked for beneficiary name check`.
+4. The harness gives the result back to the model.
+5. The model replies with a final answer, and the loop ends.
+
+That is what the demo output shows: `step=1 event=ran getPayoutStatus` (the harness ran the tool), then `step=2 event=final answer` (the model answered and the loop ended).
+
+### Plain Java harness: `AgentHarnessTest` (7 tests)
+
+Each test plays one situation and checks what the harness does:
+
+| Test | Situation | What the harness must do |
+|---|---|---|
+| Final answer | The model calls the tool, then answers | Return the model's answer |
+| Step budget | The model keeps calling tools and never finishes | Stop after 3 steps with "I could not finish within 3 steps." instead of looping forever |
+| Unknown tool | The model asks for `deleteEverything`, which does not exist | Tell the model "no tool named deleteEverything" instead of crashing |
+| Blocked write | The model wants to run `issueRefund` without approval | Block it with "needs human approval" |
+| Approved write | The same refund, but a human approved it | Let the tool run |
+| Tool failure | The tool throws "bank API timed out" | Send the error back to the model so it can try another way |
+| Truncation | The tool returns 10,000 characters | Cut it to 500 characters so the context window does not fill up |
+
+Each row is one harness part from the article: the loop and its step budget, the tool registry, guardrails, error handling and context management.
+
+### Spring AI harness: `SpringAiToolLoopTest` (5 tests)
+
+In a real Spring project you do not write the loop yourself. These tests check that Spring AI does those jobs the way the article says:
+
+| Test | What it checks |
+|---|---|
+| Loop runs by itself | You only call `chatClient...call()`. Spring AI runs the tool and calls the model again on its own (the model is called 2 times) |
+| Tool is described to the model | Spring AI tells the model that a tool called `getPayoutStatus` exists |
+| Customer ID stays private | `customerId = C-7` goes in through `ToolContext`. The test checks that "C-7" never appears in anything sent to the model, so the model can neither see it nor fake it |
+| Another customer is refused | Customer C-9 asks about C-7's payout. The Java code (not the prompt) refuses, and the model only receives the error |
+| Audit log | The custom advisor records "the model asked for getPayoutStatus(PO-1042)", and the loop still runs only once |
+
+### Break it on purpose
+
+The best way to see the harness at work is to break it and re-run `mvn test`:
+
+- Remove the `!approval.test(call)` check in `AgentHarness`. `writeToolIsBlockedWithoutApproval` fails.
+- Delete the `shorten(...)` call. `largeToolOutputIsTruncatedBeforeItReachesTheContext` fails.
+- In `PlainHarnessDemo`, change the step budget `5` to `1` and run the demo. The agent gives up before it can answer.
+
 ## What is where
 
 ### Plain Java harness
@@ -51,8 +114,7 @@ Your payout PO-1042 is on hold. Tool result: {"payoutId":"PO-1042","status":"ON_
 | `Model`, `Tool` | The contracts. The model is just one dependency of the harness |
 | `AgentHarness` | The loop (`maxSteps` is the step budget), the tool registry, the approval guardrail, `try`/`catch` that turns failures into messages, `shorten()` to protect the context window, and `log()` as a basic trace |
 | `PayoutStatusTool`, `PlainHarnessDemo` | A read-only tool and a fake model that calls it once, then answers |
-
-`AgentHarnessTest` checks each of those parts: final answer, step budget, unknown tool, blocked write tool, approved write tool, tool failure and truncation.
+| `AgentHarnessTest` | The 7 plain Java tests described in [What the tests check](#what-the-tests-check) |
 
 ### Spring AI harness
 
@@ -63,14 +125,7 @@ Your payout PO-1042 is on hold. Tool result: {"payoutId":"PO-1042","status":"ON_
 | `AuditingToolCallingAdvisor` | Extends `ToolCallingAdvisor` and overrides `doAfterCall` to record each tool call intent |
 | `ScriptedChatModel` | A fake `ChatModel`: it asks for `getPayoutStatus` first, then answers with the tool result |
 | `SpringAiHarnessDemo` | `chatClient.prompt().tools(...).toolContext(...).call()` end to end |
-
-`SpringAiToolLoopTest` checks that:
-
-- `ChatClient` runs the tool loop with no extra setup (it registers `ToolCallingAdvisor` itself)
-- the tool definition is sent to the model
-- the `ToolContext` value never appears in the messages sent to the model
-- another customer is refused by the code check, and by default the error goes back to the model as the tool result
-- the auditing advisor records exactly one intent and replaces the default loop instead of running it twice
+| `SpringAiToolLoopTest` | The 5 Spring AI tests described in [What the tests check](#what-the-tests-check) |
 
 ## Using a real model
 
