@@ -39,7 +39,15 @@ public class CustomerService {
     }
 
     public CustomerDto registerCustomer(RegistrationRequest req) {
-        // ---- validate the request ----
+        validateRegistrationRequest(req);
+        assertEmailNotTaken(normalizeEmail(req.getEmail()));
+        Customer saved = persistCustomer(req);
+        publishCustomerCreatedEvent(saved);
+        sendWelcomeEmail(saved);
+        return customerMapper.toDto(saved);
+    }
+
+    private void validateRegistrationRequest(RegistrationRequest req) {
         if (req == null) {
             throw new IllegalArgumentException("Request must not be null");
         }
@@ -55,32 +63,40 @@ public class CustomerService {
         if (req.getPassword() == null || req.getPassword().length() < 12) {
             throw new ValidationException("Password must be at least 12 characters");
         }
+    }
 
-        // emails are stored and compared in lower case, without surrounding spaces
-        String email = req.getEmail().trim().toLowerCase(Locale.ROOT);
+    // emails are stored and compared in lower case, without surrounding spaces
+    private static String normalizeEmail(String email) {
+        return email.trim().toLowerCase(Locale.ROOT);
+    }
 
-        // ---- make sure the email is not already registered ----
+    private void assertEmailNotTaken(String email) {
         if (customerRepository.existsByEmail(email)) {
             log.warning("Duplicate registration attempt for " + email);
             throw new DuplicateEmailException("Email already registered: " + email);
         }
+    }
 
-        // ---- build and save the customer ----
+    private Customer persistCustomer(RegistrationRequest req) {
         Customer customer = new Customer();
         customer.setFullName(req.getFullName().trim());
-        customer.setEmail(email);
+        customer.setEmail(normalizeEmail(req.getEmail()));
         customer.setPasswordHash(passwordHasher.hash(req.getPassword()));
         customer.setMarketingOptIn(req.isMarketingOptIn());
         customer.setStatus(CustomerStatus.PENDING_VERIFICATION);
         customer.setCreatedAt(Instant.now(clock));
         Customer saved = customerRepository.save(customer);
         log.info("Registered customer " + saved.getId());
+        return saved;
+    }
 
-        // ---- tell the rest of the system ----
+    private void publishCustomerCreatedEvent(Customer saved) {
         eventPublisher.publish(new CustomerCreatedEvent(
                 saved.getId(), saved.getEmail(), saved.getCreatedAt()));
+    }
 
-        // ---- welcome email: a mail outage must not fail the registration ----
+    // a mail outage must not fail the registration
+    private void sendWelcomeEmail(Customer saved) {
         String fullName = saved.getFullName();
         int space = fullName.indexOf(' ');
         String firstName = space > 0 ? fullName.substring(0, space) : fullName;
@@ -92,7 +108,5 @@ public class CustomerService {
         } catch (MailException e) {
             log.warning("Welcome email failed for customer " + saved.getId() + ": " + e.getMessage());
         }
-
-        return customerMapper.toDto(saved);
     }
 }
