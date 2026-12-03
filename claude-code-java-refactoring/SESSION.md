@@ -38,7 +38,7 @@ but do not change their assertions.
 - `mvn test`: 19/19 passed.
 - Read the diff: each method body is the original code moved as-is, and the call order is unchanged.
 
-Commit: [`2e66ec7`](https://github.com/javahandson-08/java-codebase/commit/2e66ec729021ffe75edd99b027d83658e207ba8e)
+Commit: [`9b3f1d2`](https://github.com/javahandson-08/java-codebase/commit/9b3f1d27922586defc64d0d64562180339d42ad1)
 
 ---
 
@@ -76,7 +76,7 @@ Do not touch classes that have additional behavior beyond simple data holding.
 
 **My check:** `mvn test` passed 19/19, and the only test change is `getId()` -> `id()` and `getFullName()` -> `fullName()`.
 
-Commit: [`63ba20d`](https://github.com/javahandson-08/java-codebase/commit/63ba20d69ac2218fcfdbf7689f25954576c7fec4)
+Commit: [`16bbbaf`](https://github.com/javahandson-08/java-codebase/commit/16bbbaf9beb94c1bedca7096c16708d0e37b0b9c)
 
 ---
 

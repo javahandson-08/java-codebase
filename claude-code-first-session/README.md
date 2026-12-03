@@ -4,8 +4,8 @@ A beginner-friendly Java project about **students and employees**, used for a re
 
 | Step | Commit | What changed |
 |---|---|---|
-| Starting point | [`9c477e8`](https://github.com/javahandson-08/java-codebase/commit/9c477e8e149cb952fdf0062f3e3f80b73e9e2b1c) | `StudentService` with 3 tests, `EmployeeService` with none |
-| After the session | the commit after it | `EmployeeServiceTest` written by Claude Code (15 tests); no production code changed |
+| Starting point | [`df5f233`](https://github.com/javahandson-08/java-codebase/commit/df5f2337f5bc8ea9a29554e2a79e7288a71f5d7d) | `StudentService` with 3 tests, `EmployeeService` with none |
+| After the session | [`8724fba`](https://github.com/javahandson-08/java-codebase/commit/8724fbaca508f32b0fea98880d3bd99a1d545209) | `EmployeeServiceTest` written by Claude Code (15 tests); no production code changed |
 
 - [SESSION.md](SESSION.md): the exact prompts, what Claude Code reported, what I checked, and the numbers (turns, time, cost).
 
@@ -32,7 +32,7 @@ Expected: `Tests run: 18, Failures: 0`.
 Check out the starting point and give Claude Code the two prompts from [SESSION.md](SESSION.md):
 
 ```bash
-git checkout 9c477e8 -- claude-code-first-session
+git checkout df5f233 -- claude-code-first-session
 cd claude-code-first-session
 claude
 ```

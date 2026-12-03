@@ -4,9 +4,9 @@ A small legacy Java service, refactored by Claude Code in two prompts. Each step
 
 | Step | Commit | What changed |
 |---|---|---|
-| Legacy starting point | [`17f9fe1`](https://github.com/javahandson-08/java-codebase/commit/17f9fe1b13cc4c2afce96abfaaa1f87f5b2477da) | One 57-line `registerCustomer` method, four hand-written DTO classes, 19 characterization tests |
-| Refactor 1: extract methods | [`2e66ec7`](https://github.com/javahandson-08/java-codebase/commit/2e66ec729021ffe75edd99b027d83658e207ba8e) | `registerCustomer` split into named private steps. 1 file changed |
-| Refactor 2: DTOs to records | [`63ba20d`](https://github.com/javahandson-08/java-codebase/commit/63ba20d69ac2218fcfdbf7689f25954576c7fec4) | 2 of 4 DTOs converted to records; 2 deliberately left alone. 4 files changed |
+| Legacy starting point | [`4b6fa0a`](https://github.com/javahandson-08/java-codebase/commit/4b6fa0a691aa1eb6ea4fb435d727deeccdda7018) | One 57-line `registerCustomer` method, four hand-written DTO classes, 19 characterization tests |
+| Refactor 1: extract methods | [`9b3f1d2`](https://github.com/javahandson-08/java-codebase/commit/9b3f1d27922586defc64d0d64562180339d42ad1) | `registerCustomer` split into named private steps. 1 file changed |
+| Refactor 2: DTOs to records | [`16bbbaf`](https://github.com/javahandson-08/java-codebase/commit/16bbbaf9beb94c1bedca7096c16708d0e37b0b9c) | 2 of 4 DTOs converted to records; 2 deliberately left alone. 4 files changed |
 
 - [SESSION.md](SESSION.md): the exact prompts, what Claude Code reported, what I checked, and the numbers (turns, time, cost).
 - [vague-prompt-experiment.diff](vague-prompt-experiment.diff): the same records task with a one-line vague prompt, for comparison (8 files changed instead of 4).
@@ -32,7 +32,7 @@ Expected: `Tests run: 19, Failures: 0` at every commit.
 To replay the session yourself, check out the first commit and give Claude Code the prompts from [SESSION.md](SESSION.md):
 
 ```bash
-git checkout 17f9fe1 -- claude-code-java-refactoring
+git checkout 4b6fa0a -- claude-code-java-refactoring
 cd claude-code-java-refactoring
 claude
 ```
