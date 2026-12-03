@@ -4,12 +4,12 @@ A tiny library-loans service (books, members, loans) used for a real first sessi
 
 | Step | Commit | What changed |
 |---|---|---|
-| Starting point | [`9e10c38`](https://github.com/javahandson-08/java-codebase/commit/9e10c38) | 3 services, only `BookService` tested (3 tests) |
-| After the session | see the history of this folder | `LoanServiceTest` written by Claude Code (15 tests); no production code changed |
+| Starting point | [`78f5df8`](https://github.com/javahandson-08/java-codebase/commit/78f5df8ee5763a2570cb30f5550de15dc530ef55) | 3 services, only `BookService` tested (3 tests) |
+| After the session | [`9c28252`](https://github.com/javahandson-08/java-codebase/commit/9c282525ca254451933d20a21a807879ec131620) | `LoanServiceTest` written by Claude Code (15 tests); no production code changed |
 
 - [SESSION.md](SESSION.md): the exact prompts, what Claude Code reported, what I checked, and the numbers (turns, time, cost).
 
-Article: [Claude Code for Java Developers: What It Is and How It Works](https://javahandson.com/claude-code-for-java-developers-what-it-is-and-how-it-works/)
+Article: [Claude Code for Java Developers: How It Works](https://javahandson.com/claude-code-for-java-developers-what-it-is-and-how-it-works/)
 
 ## The code
 
@@ -33,7 +33,7 @@ Expected: `Tests run: 18, Failures: 0`.
 Check out the starting point and give Claude Code the two prompts from [SESSION.md](SESSION.md):
 
 ```bash
-git checkout 9e10c38 -- claude-code-first-session
+git checkout 78f5df8 -- claude-code-first-session
 cd claude-code-first-session
 claude
 ```
