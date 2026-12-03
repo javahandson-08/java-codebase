@@ -1,20 +1,18 @@
-# Library loans
+# College
 
-Plain Java 21 library service: books, members and loans. No framework.
+Plain Java 21 service for students and employees. No framework.
 
 ## Build and test
 - Test: `mvn -q test`
-- Java 21, Maven 3.9, JUnit 5, Mockito
+- Java 21, Maven 3.9, JUnit 5
 
 ## Packages
-- `com.example.library.book`: books and copy counts
-- `com.example.library.member`: member registration
-- `com.example.library.loan`: borrowing, returns and late fees
+- `com.example.college.student`: students, marks and grades
+- `com.example.college.employee`: employees, salaries and raises
 
 ## Conventions
-- Services get their dependencies through the constructor.
-- Repositories are interfaces; the `InMemory*` classes are the only implementations.
-- Never call `LocalDate.now()` without a `Clock`. Dates in tests come from a fixed clock.
-- Money is `BigDecimal`. Compare it with `compareTo`, never `equals`.
-- Unit tests mock repositories with Mockito, like `BookServiceTest`.
+- Services get their repository through the constructor.
+- Tests use the `InMemory*` repositories, not mocks. Look at `StudentServiceTest`.
+- Salary is `BigDecimal`. Compare it with `compareTo`, never `equals`.
+- Keep tests simple: one behaviour per test, with a clear name.
 - Don't change production code to make a test pass without saying why.
