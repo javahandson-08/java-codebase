@@ -1,0 +1,888 @@
+SAGA PATTERN DEMO - CODE WALKTHROUGH AND FLOW EXPLANATION
+==========================================================
+
+This file explains the saga-pattern-demo project step by step:
+  Part 1  - What was built (projects, ports, how to run)
+  Part 2  - The full "Inventory fails" flow, start to finish
+  Part 3  - How sagaDefinition() and lambdas work (when is OrderService called?)
+  Part 4  - placeOrder() line by line
+  Part 5  - What happens right after step.action().apply(saga) returns
+  Part 6  - What happens when the request fails inside InventoryService
+  Part 7  - compensate() and runWithRetry()
+  Part 8  - Different kinds of failure, one catch block
+  Part 9  - Key takeaways
+
+
+======================================================================
+PART 1 - WHAT WAS BUILT
+======================================================================
+
+Four INDEPENDENT Spring Boot 4 applications. Each has its OWN H2 database,
+so no single database transaction can cover all of them. That is exactly
+the problem the Saga Pattern solves.
+
+  Project             Port  Owns                      Forward action         Compensation
+  ------------------  ----  ------------------------  ---------------------  ------------------------
+  order-service       8081  orders table              create order (PENDING) cancel order (CANCELLED)
+  payment-service     8082  payment table             collect payment        refund payment
+  inventory-service   8083  product, reservation      reserve stock          release stock
+  saga-orchestrator   8080  saga_instance + step log  runs the workflow      runs compensations in reverse
+
+Seed data (inventory-service):
+  PHONE-001  Pixel Phone   5 units in stock
+  PHONE-002  Galaxy Phone  0 units  (always fails -> triggers compensation)
+
+Payment rule: payments above Rs. 50,000 are declined (payment.max-amount).
+
+How to run:
+  cd saga-pattern-demo
+  .\start-all.ps1    -> builds if needed, opens one window per service
+  .\demo.ps1         -> runs 3 scenarios, prints each service's database
+  .\stop-all.ps1     -> stops everything
+  Or open requests.http in IntelliJ and click the run arrows.
+
+H2 consoles: http://localhost:<port>/h2-console
+  JDBC URLs: jdbc:h2:mem:orderdb, paymentdb, inventorydb, sagadb   (user: sa)
+
+Scenarios:
+  1. Happy path       PHONE-001, Rs. 20000  -> HTTP 201, saga COMPLETED
+  2. Inventory fails  PHONE-002, Rs. 20000  -> HTTP 409, saga COMPENSATED
+                      (refund payment, cancel order)
+  3. Payment fails    PHONE-001, Rs. 75000  -> HTTP 409, saga COMPENSATED
+                      (cancel order only - no money was taken)
+
+Where to look in the code:
+  saga-orchestrator/.../saga/OrderSagaOrchestrator.java   <- the heart
+      sagaDefinition()  pairs each step with its compensation
+      placeOrder()      runs the steps, pushes completed ones on a stack
+      compensate()      pops the stack (reverse order) and retries
+  SagaInstance.java          saga state, saved after every step
+  PaymentService.java        idempotent pay() and refund()
+  InventoryService.java      reserve() - where the failure comes from (409)
+
+
+======================================================================
+PART 2 - THE FULL "INVENTORY FAILS" FLOW (SCENARIO 2)
+======================================================================
+
+Order succeeds, Payment succeeds, Inventory fails -> saga reverses.
+
+----------------------------------------------------------------------
+Step 0 - Client sends ONE request
+----------------------------------------------------------------------
+  POST http://localhost:8080/saga/orders
+  { "customerId": "CUST-2", "productId": "PHONE-002", "quantity": 1, "amount": 20000 }
+
+SagaController.placeOrder() receives it and calls
+OrderSagaOrchestrator.placeOrder(). The client never talks to Order,
+Payment or Inventory directly - only the orchestrator does.
+
+----------------------------------------------------------------------
+Step 1 - Orchestrator records the saga BEFORE doing anything
+----------------------------------------------------------------------
+  SagaInstance saga = sagaRepository.save(SagaInstance.start(request));
+
+Row in the orchestrator's own database (sagadb):
+  sagaId=5, productId=PHONE-002, amount=20000, status=STARTED, orderId=null
+
+Why first? If the orchestrator crashes later, this row tells us a saga
+started and how far it got. Saga state is persisted after every step.
+
+It also creates an empty stack to remember finished steps:
+  Deque<SagaStep> completedSteps = new ArrayDeque<>();
+
+----------------------------------------------------------------------
+Step 2 - CREATE_ORDER (forward step 1)  -> SUCCESS
+----------------------------------------------------------------------
+  Orchestrator --POST /orders--> order-service (8081)
+
+OrderService.create() runs a LOCAL transaction: inserts a row into
+orderdb and COMMITS immediately:
+  order id=5, status=PENDING
+
+The orchestrator stores orderId=5 in the saga (needed later for the undo
+step), logs the step, saves the saga, pushes the step on the stack:
+  completedSteps: [CREATE_ORDER]
+  saga log:       CREATE_ORDER | FORWARD | SUCCESS | Order #5 created with status PENDING
+
+KEY POINT: this order is committed in a DIFFERENT database. Nothing can
+automatically "roll it back" from here on.
+
+----------------------------------------------------------------------
+Step 3 - PROCESS_PAYMENT (forward step 2)  -> SUCCESS
+----------------------------------------------------------------------
+  Orchestrator --POST /payments {orderId:5, amount:20000}--> payment-service (8082)
+
+PaymentService.pay():
+  1. Checks if a payment already exists for order 5 (IDEMPOTENCY - a
+     retried call returns the existing payment instead of charging twice)
+  2. Checks the Rs. 50,000 limit - Rs. 20,000 passes
+  3. Inserts and commits in paymentdb:
+       orderId=5, amount=20000, status=COMPLETED, transactionRef=TXN-D71D8F92
+
+Back in the orchestrator:
+  completedSteps: [PROCESS_PAYMENT, CREATE_ORDER]    <- newest on top
+  saga log:       PROCESS_PAYMENT | FORWARD | SUCCESS | Collected Rs. 20000 (TXN-D71D8F92)
+
+The customer's money has now been taken.
+
+----------------------------------------------------------------------
+Step 4 - RESERVE_INVENTORY (forward step 3)  -> FAILED
+----------------------------------------------------------------------
+  Orchestrator --POST /inventory/reservations {orderId:5, PHONE-002, qty 1}--> inventory-service (8083)
+
+InventoryService.reserve() finds PHONE-002 has availableQuantity = 0:
+  throw new ResponseStatusException(HttpStatus.CONFLICT,
+          "Out of stock: Galaxy Phone (PHONE-002) requested 1, available 0");
+
+Its local transaction rolls back -> NOTHING written in inventorydb.
+Returns HTTP 409 with a ProblemDetail body.
+
+In the orchestrator, RestClient throws an exception and the catch runs:
+  saga.log(step.name(), FORWARD, FAILED, reason);
+  saga.startCompensating("RESERVE_INVENTORY failed: HTTP 409 - Out of stock...");
+  saga = sagaRepository.save(saga);          // status = COMPENSATING
+  return compensate(saga, completedSteps);
+
+The failed step is NOT pushed onto the stack - it never committed
+anything, so there is nothing to undo for it.
+
+State of each database at this moment:
+  orderdb      order 5 = PENDING
+  paymentdb    Rs. 20,000 COMPLETED   <- customer charged, no phone!
+  inventorydb  nothing
+  sagadb       saga 5 = COMPENSATING
+
+This inconsistency is exactly what compensations exist to fix.
+
+----------------------------------------------------------------------
+Step 5 - Compensation: pop the stack (reverse order)
+----------------------------------------------------------------------
+  while (!completedSteps.isEmpty()) {
+      SagaStep step = completedSteps.pop();   // newest first
+      ...runWithRetry(saga, step)...
+  }
+
+5a. Pop PROCESS_PAYMENT -> run REFUND_PAYMENT
+    Orchestrator --POST /payments/5/refund--> payment-service
+
+    PaymentService.refund() does NOT delete the payment. It records a NEW
+    business fact:
+      orderId=5, status=REFUNDED, transactionRef=TXN-D71D8F92, refundRef=RFND-425A1AB2
+
+    The refund has its own reference. That is the difference between
+    COMPENSATION and ROLLBACK: the charge really happened; the refund is a
+    second, separate transaction.
+
+5b. Pop CREATE_ORDER -> run CANCEL_ORDER
+    Orchestrator --PUT /orders/5/cancel--> order-service
+    Order 5: PENDING -> CANCELLED  (row kept as history)
+
+Why reverse order? Undo in the opposite order of doing - like unstacking
+plates. With more steps it matters (e.g. release stock before cancelling
+the order it belongs to).
+
+What if a compensation fails? runWithRetry() tries it 3 times (waits 1s,
+then 2s). If it still fails, the orchestrator logs
+"MANUAL INTERVENTION REQUIRED", STILL runs the remaining compensations,
+and ends the saga as COMPENSATION_FAILED. Retrying is safe only because
+refund() and cancel() are idempotent - calling twice never refunds twice.
+
+----------------------------------------------------------------------
+Step 6 - Finish and respond
+----------------------------------------------------------------------
+  saga.finish(SagaStatus.COMPENSATED);
+  sagaRepository.save(saga);
+
+The controller returns HTTP 409 with the full saga:
+
+  Saga #5  status = COMPENSATED
+  Reason: RESERVE_INVENTORY failed: HTTP 409 - Out of stock: Galaxy Phone ...
+
+  CREATE_ORDER      FORWARD      SUCCESS
+  PROCESS_PAYMENT   FORWARD      SUCCESS
+  RESERVE_INVENTORY FORWARD      FAILED
+  REFUND_PAYMENT    COMPENSATION SUCCESS
+  CANCEL_ORDER      COMPENSATION SUCCESS
+
+Final state:
+  orderdb      order 5 CANCELLED
+  paymentdb    payment REFUNDED (RFND-425A1AB2)
+  inventorydb  untouched, PHONE-002 still 0
+  sagadb       saga 5 COMPENSATED + full audit log
+
+The system is consistent again: the customer is not charged, the order is closed.
+
+----------------------------------------------------------------------
+The whole flow in one picture
+----------------------------------------------------------------------
+ Client          Orchestrator            Order        Payment       Inventory
+   | POST /saga/orders |                    |             |              |
+   |------------------>| save saga STARTED  |             |              |
+   |                   |-- create --------->| PENDING  OK |              |
+   |                   |-- pay ------------------------->| COMPLETED OK |
+   |                   |-- reserve ------------------------------------->| 409 FAIL
+   |                   | status COMPENSATING|             |              |
+   |                   |-- refund ----------------------->| REFUNDED     |
+   |                   |-- cancel --------->| CANCELLED   |              |
+   |                   | status COMPENSATED |             |              |
+   |<-- 409 + saga log |                    |             |              |
+
+
+======================================================================
+PART 3 - HOW IS ORDERSERVICE CALLED THE FIRST TIME?
+         (sagaDefinition() and lambdas)
+======================================================================
+
+QUESTION: In  for (SagaStep step : sagaDefinition()) { }  we only iterate
+over definitions - so where is OrderService actually called?
+
+SHORT ANSWER: sagaDefinition() does NOT call any service. It only builds a
+list of instructions (lambdas). The Order Service is actually called on
+this line inside the loop:
+
+  String result = step.action().apply(saga);   // <- HTTP call happens HERE
+
+----------------------------------------------------------------------
+3.1 What sagaDefinition() actually returns
+----------------------------------------------------------------------
+  new SagaStep("CREATE_ORDER",
+          saga -> {                                   // <- this is a lambda
+              var order = orderClient.createOrder(...);
+              saga.setOrderId(order.id());
+              return "Order #" + order.id() + " created with status " + order.status();
+          },
+          "CANCEL_ORDER",
+          saga -> { ... orderClient.cancelOrder(...) ... })
+
+SagaStep is a record with 4 fields:
+  record SagaStep(String name,
+                  Function<SagaInstance, String> action,        // what to do
+                  String compensationName,
+                  Function<SagaInstance, String> compensation)  // how to undo it
+
+A lambda  saga -> { ... }  is A PIECE OF CODE STORED IN A VARIABLE, NOT
+EXECUTED YET. Like writing a recipe on a card - writing it does not cook
+the dish.
+
+So after sagaDefinition() runs, you have this list in memory and NO HTTP
+calls have happened:
+
+  List<SagaStep>
+   [0] CREATE_ORDER      action=<code: orderClient.createOrder>      compensation=<code: cancelOrder>
+   [1] PROCESS_PAYMENT   action=<code: paymentClient.collectPayment> compensation=<code: refundPayment>
+   [2] RESERVE_INVENTORY action=<code: inventoryClient.reserve>      compensation=<code: release>
+   [3] COMPLETE_ORDER    action=<code: orderClient.completeOrder>    compensation=null
+
+----------------------------------------------------------------------
+3.2 The moment the code runs: .apply(saga)
+----------------------------------------------------------------------
+Function<SagaInstance, String> has one method: apply(SagaInstance) -> String.
+Calling  step.action().apply(saga)  means: "take the stored code, give it
+this saga object as the 'saga ->' parameter, and RUN IT NOW."
+
+In the first loop iteration step = CREATE_ORDER, so .apply(saga) executes:
+  var order = orderClient.createOrder(new OrderClient.CreateOrderCommand(
+          saga.getCustomerId(), saga.getProductId(), saga.getQuantity(), saga.getAmount()));
+
+That is the first moment the Order Service is contacted.
+
+----------------------------------------------------------------------
+3.3 Without lambdas, the loop is equivalent to this
+----------------------------------------------------------------------
+  // iteration 1
+  orderClient.createOrder(...);           saga.setOrderId(...);
+  // iteration 2
+  paymentClient.collectPayment(...);      saga.setPaymentTransactionRef(...);
+  // iteration 3
+  inventoryClient.reserve(...);           saga.setReservationId(...);
+  // iteration 4
+  orderClient.completeOrder(...);
+
+Lambdas let us keep each ACTION NEXT TO ITS COMPENSATION and handle every
+step with ONE loop and ONE catch block, instead of four copies of try/catch.
+
+----------------------------------------------------------------------
+3.4 How orderClient.createOrder() reaches OrderService
+----------------------------------------------------------------------
+OrderSagaOrchestrator never calls OrderService directly - OrderService
+lives in a DIFFERENT JVM (port 8081). The call goes over HTTP:
+
+  OrderSagaOrchestrator   (port 8080 JVM)
+     |  step.action().apply(saga)
+     v
+  OrderClient.createOrder(command)
+     |  restClient.post().uri("/orders").body(command).retrieve().body(OrderResponse.class)
+     |  baseUrl = http://localhost:8081  (from RestClientConfig + application.properties)
+     v
+  ======= HTTP  POST http://localhost:8081/orders  {customerId, productId, quantity, amount} =======
+     v
+  OrderController.create(@RequestBody CreateOrderRequest)   (port 8081 JVM)
+     v
+  OrderService.create(request)   @Transactional -> INSERT into orderdb -> COMMIT
+     v
+  returns Order JSON  {"id":5,"status":"PENDING",...}
+  ======= HTTP 201 response =======
+     v
+  RestClient converts the JSON into  OrderResponse(id=5, status="PENDING")
+     v
+  back inside the lambda: saga.setOrderId(5); return "Order #5 created with status PENDING";
+
+OrderClient is the orchestrator's "remote control" for the Order Service.
+orderRestClient's base URL comes from  services.order.url=http://localhost:8081
+
+
+======================================================================
+PART 4 - placeOrder() LINE BY LINE
+======================================================================
+
+  public SagaInstance placeOrder(PlaceOrderRequest request) {
+
+Called by the controller with the client's JSON body.
+
+  SagaInstance saga = sagaRepository.save(SagaInstance.start(request));
+
+  - SagaInstance.start(request) creates a Java object with the request data
+    and status = STARTED.
+  - save(...) inserts it into sagadb and generates sagaId.
+  - From now on there is a durable record that this saga exists.
+
+  log.info("========== SAGA #{} STARTED ...", ...);
+  Deque<SagaStep> completedSteps = new ArrayDeque<>();
+
+completedSteps is a STACK (last in, first out). Every successful step is
+pushed. If something fails later, popping gives the steps back in reverse
+order - exactly the order needed for undoing.
+
+  for (SagaStep step : sagaDefinition()) {
+
+Builds the list of 4 recipes and walks them in order.
+
+  try {
+      String result = step.action().apply(saga);
+
+THIS line does the real work. It runs the current step's lambda, which
+makes the HTTP call. Two outcomes:
+  - Success: the lambda returns a message like
+    "Order #5 created with status PENDING", and has also stored data on the
+    saga (saga.setOrderId(5)).
+  - Failure: the remote service returned 4xx/5xx or was unreachable ->
+    RestClient THROWS an exception -> the rest of the try block is skipped
+    -> execution jumps to catch.
+
+      saga.log(step.name(), FORWARD, SUCCESS, result);
+
+Adds a line to the saga's audit trail:
+  CREATE_ORDER | FORWARD | SUCCESS | Order #5 created...
+
+      saga = sagaRepository.save(saga);
+
+Persists the saga after EVERY step (new log line, orderId=5, ...). If the
+orchestrator crashes after this, the DB knows order 5 exists and needs
+cancelling.
+Why  saga = ...?  After the first insert, save() does a JPA merge and
+returns an updated copy. Reassigning keeps us working with the latest copy.
+
+      completedSteps.push(step);
+
+"This step is done." Pushed only AFTER success - a failed step never lands
+on the stack.
+
+      log.info("[SAGA #{}] [SUCCESS] {} -> {}", ...);
+
+Then the loop moves to the next step.
+
+--- The catch block - when a step fails ---
+
+  } catch (Exception e) {
+      String reason = describe(e);
+
+describe() turns the exception into readable text. For HTTP errors it reads
+the "detail" field of the ProblemDetail body
+-> "HTTP 409 - Out of stock: Galaxy Phone..."
+For a service that is down -> "Service unreachable...".
+
+      saga.log(step.name(), FORWARD, FAILED, reason);
+      saga.startCompensating(step.name() + " failed: " + reason);   // status = COMPENSATING
+      saga = sagaRepository.save(saga);
+
+Records the failure and switches the saga to COMPENSATING - saved
+immediately, so a crash now still leaves a record that undoing is in progress.
+
+      return compensate(saga, completedSteps);
+  }
+
+STOPS the forward loop (remaining steps never run) and hands over to
+compensate(). Whatever compensate() returns becomes the result of placeOrder().
+
+--- When every step succeeds ---
+
+  saga.finish(SagaStatus.COMPLETED);
+  saga = sagaRepository.save(saga);
+  return saga;
+
+Only reached if the loop finished without any exception.
+
+--- Tracing scenario 2 through the loop ---
+
+  Iteration  step               .apply(saga) does                    Result            Stack after
+  ---------  -----------------  -----------------------------------  ----------------  --------------------------------
+  1          CREATE_ORDER       POST :8081/orders                    OK orderId=5      [CREATE_ORDER]
+  2          PROCESS_PAYMENT    POST :8082/payments                  OK TXN-D71D...    [PROCESS_PAYMENT, CREATE_ORDER]
+  3          RESERVE_INVENTORY  POST :8083/inventory/reservations    409 -> catch      unchanged
+  4          COMPLETE_ORDER     never runs                           -                 -
+
+
+======================================================================
+PART 5 - WHAT HAPPENS RIGHT AFTER step.action().apply(saga) RETURNS?
+======================================================================
+
+QUESTION: Order Service creates the order and returns it with id and
+status. After  String result = step.action().apply(saga);  what happens?
+
+----------------------------------------------------------------------
+5.1 We are still inside the lambda for a moment
+----------------------------------------------------------------------
+.apply(saga) has not returned yet. The response arrives inside the
+CREATE_ORDER lambda:
+
+  saga -> {
+      var order = orderClient.createOrder(...);      // (1) Order Service replied
+      saga.setOrderId(order.id());                   // (2)
+      return "Order #" + order.id() + " created with status " + order.status();   // (3)
+  }
+
+(1) var order = ...
+    The Order Service sent back JSON:
+      { "id": 5, "customerId": "CUST-2", "status": "PENDING", "amount": 20000.00, ... }
+    RestClient turns it into a Java object (fields we don't need are ignored):
+      order = OrderResponse(id = 5, status = "PENDING")
+
+(2) saga.setOrderId(order.id());
+    Writes 5 into the saga object (in the orchestrator's memory):
+      saga.orderId:  null  ->  5
+    This matters: every later step needs the order ID (pay for order 5,
+    reserve stock for order 5, cancel order 5).
+
+(3) return "Order #5 created with status PENDING";
+    The lambda finishes and hands this text back.
+
+----------------------------------------------------------------------
+5.2 Back in placeOrder(): .apply(saga) returns
+----------------------------------------------------------------------
+  String result = step.action().apply(saga);
+
+Now:
+  result = "Order #5 created with status PENDING"
+and saga.orderId is now 5, because the lambda modified the SAME saga object
+we passed in.
+
+----------------------------------------------------------------------
+5.3 The next four lines
+----------------------------------------------------------------------
+  saga.log(step.name(), FORWARD, SUCCESS, result);
+    Adds a row to the saga's in-memory step list:
+      steps = [ CREATE_ORDER | FORWARD | SUCCESS | Order #5 created with status PENDING ]
+
+  saga = sagaRepository.save(saga);
+    Writes the saga to sagadb:
+      saga_instance:  sagaId=5, status=STARTED, orderId=5
+      saga_step_log:  CREATE_ORDER | FORWARD | SUCCESS | Order #5 created...
+    The orchestrator now has a permanent record: "I created order 5."
+
+  completedSteps.push(step);
+    The CREATE_ORDER step object goes on the stack:
+      completedSteps = [ CREATE_ORDER ]
+    This is how we will know later "order 5 needs cancelling" if something fails.
+
+  log.info("[SAGA #{}] [SUCCESS] {} -> {}", ...);
+    Console: [SAGA #5] [SUCCESS] CREATE_ORDER -> Order #5 created with status PENDING
+
+----------------------------------------------------------------------
+5.4 The try block ends - the catch is skipped
+----------------------------------------------------------------------
+No exception was thrown, so  catch (Exception e)  does NOT run.
+
+----------------------------------------------------------------------
+5.5 The for loop moves to the next step
+----------------------------------------------------------------------
+  for (SagaStep step : sagaDefinition()) {
+
+Now step = PROCESS_PAYMENT, and we are back at the same line:
+  String result = step.action().apply(saga);
+
+This time it runs the PAYMENT lambda:
+  saga -> {
+      var payment = paymentClient.collectPayment(saga.getOrderId(), saga.getAmount());
+      //                                         ^ this is 5, saved in (2)
+      ...
+  }
+
+That is the link between steps: step 1 stored orderId=5 on the saga, and
+step 2 reads it back to tell the Payment Service which order it is paying for.
+
+----------------------------------------------------------------------
+5.6 Timeline
+----------------------------------------------------------------------
+  .apply(saga) called
+     |
+     +- lambda: orderClient.createOrder()  --HTTP-->  Order Service creates order 5
+     |                                     <--JSON--  {id:5, status:PENDING}
+     +- lambda: saga.setOrderId(5)
+     +- lambda: return "Order #5 created with status PENDING"
+     |
+  result = "Order #5 created..."
+     |
+  saga.log(...)            -> add step to the saga's history (memory)
+  sagaRepository.save()    -> write saga to sagadb (disk)
+  completedSteps.push()    -> stack = [CREATE_ORDER]
+  log.info(...)            -> console line
+     |
+  loop continues -> step = PROCESS_PAYMENT -> .apply(saga) again -> reads saga.getOrderId() = 5
+
+The same pattern repeats for every step:
+  call service -> store its result on the saga -> log -> persist -> push on stack -> next step.
+The only thing that breaks the pattern is an exception -> catch -> compensate().
+
+
+======================================================================
+PART 6 - WHAT HAPPENS WHEN THE REQUEST FAILS INSIDE INVENTORYSERVICE?
+======================================================================
+
+KEY IDEA: the exception travels BACKWARDS along the same path the request
+came in. It starts in the Inventory Service, crosses the network as an HTTP
+error, becomes a Java exception again in the orchestrator, and lands in the
+catch block.
+
+----------------------------------------------------------------------
+6.1 Inside the Inventory Service (port 8083)
+----------------------------------------------------------------------
+  @Transactional
+  public Reservation reserve(ReserveRequest request) {
+      ...
+      Product product = products.findById("PHONE-002");     // availableQuantity = 0
+
+      if (product.getAvailableQuantity() < request.quantity()) {     // 0 < 1 -> true
+          throw new ResponseStatusException(HttpStatus.CONFLICT,
+                  "Out of stock: Galaxy Phone (PHONE-002) requested 1, available 0");
+      }
+
+      product.decrease(...);                 // never reached
+      reservations.save(...);                // never reached
+  }
+
+The throw stops the method immediately. Two things follow:
+
+a) The local transaction rolls back.
+   @Transactional sees a runtime exception and rolls back. Stock is not
+   decreased, no reservation row is created. inventorydb is unchanged.
+
+b) Spring MVC turns the exception into an HTTP response.
+   ResponseStatusException(CONFLICT, "...") becomes a 409 response. Because
+   spring.mvc.problemdetails.enabled=true, the body is ProblemDetail JSON:
+
+     HTTP/1.1 409 Conflict
+     Content-Type: application/problem+json
+
+     {
+       "type": "about:blank",
+       "title": "Conflict",
+       "status": 409,
+       "detail": "Out of stock: Galaxy Phone (PHONE-002) requested 1, available 0",
+       "instance": "/inventory/reservations"
+     }
+
+The Inventory Service's job is done: it sent back an error and kept its own
+database clean.
+
+----------------------------------------------------------------------
+6.2 In the orchestrator: RestClient receives the 409
+----------------------------------------------------------------------
+We were waiting here, inside the RESERVE_INVENTORY lambda:
+
+  saga -> {
+      var reservation = inventoryClient.reserve(saga.getOrderId(), saga.getProductId(), saga.getQuantity());  // <- waiting
+      saga.setReservationId(reservation.id());
+      return "Reserved ...";
+  }
+
+Inside InventoryClient.reserve():
+  restClient.post().uri("/inventory/reservations").body(...)
+            .retrieve()                          // <- sees status 409
+            .body(ReservationResponse.class);
+
+.retrieve() checks the status code: 4xx or 5xx -> throw an exception.
+For 409 it throws HttpClientErrorException.Conflict (a subclass of
+RestClientResponseException). The exception carries the status (409) and
+the response body (the ProblemDetail JSON).
+
+----------------------------------------------------------------------
+6.3 The exception unwinds up the call stack
+----------------------------------------------------------------------
+When an exception is thrown, Java abandons each method on the way up until
+it finds a matching catch:
+
+  InventoryClient.reserve()        abandoned - never returns a ReservationResponse
+          ^
+  RESERVE_INVENTORY lambda          abandoned
+          |   saga.setReservationId(...)   -> NOT executed (reservationId stays null)
+          |   return "Reserved ..."        -> NOT executed
+          ^
+  step.action().apply(saga)         throws instead of returning
+          ^
+  placeOrder() try block            rest of the try block is skipped
+
+In placeOrder():
+  try {
+      String result = step.action().apply(saga);         // throws here
+      saga.log(step.name(), FORWARD, SUCCESS, result);   // skipped
+      saga = sagaRepository.save(saga);                  // skipped
+      completedSteps.push(step);                         // skipped  <- important!
+      log.info(...);                                     // skipped
+  } catch (Exception e) {                                // execution jumps here
+
+result is NEVER assigned, and RESERVE_INVENTORY is NEVER pushed onto the
+stack. That is correct: Inventory committed nothing, so there is nothing to
+undo for it.
+
+The stack still holds only the steps that succeeded:
+  completedSteps = [ PROCESS_PAYMENT, CREATE_ORDER ]   <- PROCESS_PAYMENT on top
+
+----------------------------------------------------------------------
+6.4 The catch block runs
+----------------------------------------------------------------------
+  } catch (Exception e) {
+      String reason = describe(e);
+
+describe() sees e is a RestClientResponseException, parses the body as a
+ProblemDetail and takes the "detail" field:
+  reason = "HTTP 409 - Out of stock: Galaxy Phone (PHONE-002) requested 1, available 0"
+
+      log.error("[SAGA #{}] [FAILED]  {} -> {}", ...);
+Console: [SAGA #5] [FAILED]  RESERVE_INVENTORY -> HTTP 409 - Out of stock...
+
+      saga.log(step.name(), FORWARD, FAILED, reason);
+Third entry in the saga's history:
+  1. CREATE_ORDER      | FORWARD | SUCCESS
+  2. PROCESS_PAYMENT   | FORWARD | SUCCESS
+  3. RESERVE_INVENTORY | FORWARD | FAILED  | HTTP 409 - Out of stock...
+
+      saga.startCompensating(step.name() + " failed: " + reason);
+status = COMPENSATING, failureReason = "RESERVE_INVENTORY failed: HTTP 409 - ..."
+
+      saga = sagaRepository.save(saga);
+Saved to sagadb. If the orchestrator crashed right now, the database would
+show: saga COMPENSATING, order 5 created, payment collected -> both still
+need undoing.
+
+      return compensate(saga, completedSteps);
+  }
+
+return EXITS placeOrder()'s loop for good. COMPLETE_ORDER (step 4) never
+runs - the order is not marked COMPLETED.
+
+----------------------------------------------------------------------
+6.5 compensate() undoes the finished steps
+----------------------------------------------------------------------
+  while (!completedSteps.isEmpty()) {
+      SagaStep step = completedSteps.pop();
+
+Pop 1 -> PROCESS_PAYMENT. Its compensation lambda runs:
+  paymentClient.refundPayment(saga.getOrderId())     // POST :8082/payments/5/refund
+Payment Service marks it REFUNDED and returns 200.
+Saga log: REFUND_PAYMENT | COMPENSATION | SUCCESS. Saga saved.
+
+Pop 2 -> CREATE_ORDER. Its compensation lambda runs:
+  orderClient.cancelOrder(saga.getOrderId())         // PUT :8081/orders/5/cancel
+Order Service marks it CANCELLED and returns 200.
+Saga log: CANCEL_ORDER | COMPENSATION | SUCCESS. Saga saved.
+
+Stack empty -> loop ends:
+  saga.finish(SagaStatus.COMPENSATED);    // allCompensated was still true
+  sagaRepository.save(saga);
+  return saga;
+
+----------------------------------------------------------------------
+6.6 The response goes back to the client
+----------------------------------------------------------------------
+compensate() returns the saga -> becomes placeOrder()'s return value ->
+the controller sees status != COMPLETED -> returns HTTP 409 with the full
+saga log.
+
+----------------------------------------------------------------------
+6.7 The full chain at a glance
+----------------------------------------------------------------------
+  InventoryService.reserve()
+     throw ResponseStatusException(409)
+     -> @Transactional rollback (inventorydb untouched)
+     -> Spring MVC: HTTP 409 + ProblemDetail JSON
+           |
+       -- network --
+           |
+  RestClient.retrieve()  sees 409  -> throws HttpClientErrorException
+     -> InventoryClient.reserve()     abandoned
+     -> RESERVE_INVENTORY lambda      abandoned (setReservationId, return skipped)
+     -> .apply(saga)                  throws
+     -> try block                     remaining lines skipped (no push to stack)
+     -> catch (Exception e)
+          describe(e) -> "HTTP 409 - Out of stock..."
+          log FAILED, status = COMPENSATING, save
+          return compensate(...)      <- forward loop ends here
+                pop PROCESS_PAYMENT -> refund  OK
+                pop CREATE_ORDER    -> cancel  OK
+                status = COMPENSATED, save
+     -> controller returns 409 + saga log
+
+
+======================================================================
+PART 7 - compensate() AND runWithRetry()
+======================================================================
+
+----------------------------------------------------------------------
+7.1 compensate()
+----------------------------------------------------------------------
+  private SagaInstance compensate(SagaInstance saga, Deque<SagaStep> completedSteps) {
+      boolean allCompensated = true;
+
+      while (!completedSteps.isEmpty()) {
+          SagaStep step = completedSteps.pop();          // newest first
+
+In scenario 2: first pop = PROCESS_PAYMENT, second pop = CREATE_ORDER.
+
+          if (!step.hasCompensation()) continue;
+
+COMPLETE_ORDER has compensation = null, so it would be skipped (as the last
+step it never reaches the stack anyway).
+
+          try {
+              String result = runWithRetry(saga, step);
+
+Runs the COMPENSATION lambda (the 4th field of the record). For
+PROCESS_PAYMENT that is:
+  saga -> {
+      var payment = paymentClient.refundPayment(saga.getOrderId());   // POST :8082/payments/5/refund
+      return "Refund of Rs. 20000 initiated (RFND-...)...";
+  }
+It uses saga.getOrderId() - the value stored back in step 1. That is why the
+forward lambdas save IDs onto the saga.
+
+              saga.log(step.compensationName(), COMPENSATION, SUCCESS, result);
+          } catch (Exception e) {
+              allCompensated = false;
+              saga.log(step.compensationName(), COMPENSATION, FAILED, reason + " -> MANUAL INTERVENTION REQUIRED");
+          }
+          saga = sagaRepository.save(saga);
+      }
+
+If one compensation fails, the loop does NOT stop - it still tries to undo
+the remaining steps, but remembers something went wrong. The saga is saved
+after each compensation.
+
+      saga.finish(allCompensated ? SagaStatus.COMPENSATED : SagaStatus.COMPENSATION_FAILED);
+      saga = sagaRepository.save(saga);
+      return saga;
+  }
+
+----------------------------------------------------------------------
+7.2 runWithRetry()
+----------------------------------------------------------------------
+  for (int attempt = 1; attempt <= compensationMaxAttempts; attempt++) {   // 3 attempts
+      try {
+          return step.compensation().apply(saga);     // same .apply() idea as forward steps
+      } catch (RuntimeException e) {
+          last = e;
+          if (attempt < compensationMaxAttempts) sleep(compensationBackoffMs * attempt);  // 1s, then 2s
+      }
+  }
+  throw last;   // all attempts failed -> compensate() catches this
+
+Compensations are retried because a refund MUST eventually happen. Forward
+steps are not retried - a failure there simply means "start undoing".
+Retrying is safe because refund(), cancel() and release() check the current
+status first and do nothing if the work is already done (IDEMPOTENCY).
+
+----------------------------------------------------------------------
+7.3 Back to the controller
+----------------------------------------------------------------------
+  SagaInstance saga = orchestrator.placeOrder(request);
+  HttpStatus status = saga.getStatus() == SagaStatus.COMPLETED ? HttpStatus.CREATED : HttpStatus.CONFLICT;
+  return ResponseEntity.status(status).body(saga);
+
+201 for success, 409 for a compensated saga, with the full saga log as JSON.
+
+
+======================================================================
+PART 8 - DIFFERENT KINDS OF FAILURE, ONE CATCH BLOCK
+======================================================================
+
+  Failure inside Inventory                  What the orchestrator receives                    Ends in catch?
+  ----------------------------------------  ------------------------------------------------  --------------
+  Out of stock (our case)                   HttpClientErrorException (409)                    yes
+  Unknown product                           HttpClientErrorException (404)                    yes
+  Bug / NullPointerException in service     HttpServerErrorException (500)                    yes
+  Inventory service not running             ResourceAccessException (connection refused)      yes
+  Inventory takes longer than 5s            ResourceAccessException (read timeout)            yes
+
+Every one of these becomes an exception from .apply(saga), so they all go
+through the same catch -> compensate() path. That is why the orchestrator
+needs only one catch block.
+
+This was verified by running the demo: with inventory-service stopped, the
+saga logged
+  [FAILED] RESERVE_INVENTORY -> Service unreachable or timed out: ... Connection refused
+then REFUND_PAYMENT and CANCEL_ORDER ran and the saga ended COMPENSATED.
+
+CAUTION - the timeout case is tricky: Inventory might actually have
+reserved the stock but answered too late. The demo treats it as a failure.
+A production saga would also need to release that possible reservation, or
+check with Inventory what really happened. "A timeout is not proof that the
+original action failed."
+
+
+======================================================================
+PART 9 - KEY TAKEAWAYS
+======================================================================
+
+1. sagaDefinition() DESCRIBES each step and its undo as stored code
+   (lambdas). Nothing is called when the list is built.
+
+2. placeOrder() EXECUTES the steps one by one with .apply(saga). The first
+   .apply(saga) is where the Order Service is contacted over HTTP.
+
+3. After each successful step: store the result on the saga -> log ->
+   persist -> push on the stack -> next step.
+
+4. A failure anywhere (4xx, 5xx, service down, timeout) becomes an exception
+   from .apply(saga) -> catch -> status COMPENSATING -> compensate().
+
+5. The failed step is NOT pushed onto the stack - its local transaction
+   never committed, so there is nothing to undo.
+
+6. compensate() pops the stack and runs the undo code in REVERSE order.
+   Compensations are retried; if one still fails the saga ends
+   COMPENSATION_FAILED and needs manual intervention.
+
+7. A compensation is NOT a rollback. The order row stays (CANCELLED), the
+   payment row stays (REFUNDED with its own refundRef). New business
+   transactions reverse the business effect.
+
+8. Idempotency (pay, refund, cancel, reserve, release all check existing
+   state first) is what makes retries safe - no double charge, no double
+   refund.
+
+9. Saga state is persisted after every step, so a crashed orchestrator
+   could find out exactly what to resume or undo.
+
+Simplifications in this demo (see README.md):
+  - Synchronous REST. Production sagas often use Kafka + the Transactional
+    Outbox pattern so a crash between "DB commit" and "send message" can't
+    lose a step.
+  - No recovery job that resumes stuck STARTED / COMPENSATING sagas after
+    an orchestrator crash.
+  - A forward-step timeout is treated as a failure (see Part 8 caution).
+
+Tip to see it live: in IntelliJ, put a breakpoint inside the CREATE_ORDER
+lambda (on orderClient.createOrder(...)) and one in OrderService.create() in
+order-service. Run in debug mode and send request 2 from requests.http. The
+first breakpoint is hit only when the loop reaches .apply(saga), not when
+sagaDefinition() builds the list.

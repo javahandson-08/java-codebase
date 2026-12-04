@@ -1,0 +1,54 @@
+### =====================================================================
+### Saga Pattern demo - run these from IntelliJ (click the green arrow)
+### Start all 4 services first (start-all.ps1)
+### =====================================================================
+
+### 1) HAPPY PATH - Pixel Phone is in stock -> 201 CREATED, saga COMPLETED
+POST http://localhost:8080/saga/orders
+Content-Type: application/json
+
+{ "customerId": "CUST-1", "productId": "PHONE-001", "quantity": 1, "amount": 20000 }
+
+### 2) INVENTORY FAILS - Galaxy Phone has 0 stock
+###    Order OK -> Payment OK -> Inventory FAILED -> REFUND_PAYMENT -> CANCEL_ORDER
+###    -> 409 CONFLICT, saga COMPENSATED
+POST http://localhost:8080/saga/orders
+Content-Type: application/json
+
+{ "customerId": "CUST-2", "productId": "PHONE-002", "quantity": 1, "amount": 20000 }
+
+### 3) PAYMENT FAILS - amount above the Rs. 50000 limit -> only CANCEL_ORDER runs
+POST http://localhost:8080/saga/orders
+Content-Type: application/json
+
+{ "customerId": "CUST-3", "productId": "PHONE-001", "quantity": 1, "amount": 75000 }
+
+### 4) INVENTORY FAILS on quantity - only 5 Pixel Phones were seeded
+POST http://localhost:8080/saga/orders
+Content-Type: application/json
+
+{ "customerId": "CUST-4", "productId": "PHONE-001", "quantity": 10, "amount": 20000 }
+
+### All sagas with their step logs (newest first)
+GET http://localhost:8080/saga
+
+### One saga
+GET http://localhost:8080/saga/2
+
+### ---------- Each service's OWN database ----------
+
+### Orders
+GET http://localhost:8081/orders
+
+### Payments
+GET http://localhost:8082/payments
+
+### Inventory - reservations
+GET http://localhost:8083/inventory/reservations
+
+### Inventory - stock levels
+GET http://localhost:8083/inventory/products
+
+### ---------- Idempotency check: calling a compensation twice is safe ----------
+### (use an orderId that was refunded; the second call does NOT refund again)
+POST http://localhost:8082/payments/2/refund
