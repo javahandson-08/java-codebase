@@ -33,7 +33,8 @@ To replay the session yourself, check out the first commit and give Claude Code 
 
 ```bash
 git checkout 4b6fa0a -- claude-code-java-refactoring
-cd claude-code-java-refactoring
+mv claude-code-java-refactoring ai-coding-java-refactoring   # the folder had its old name at that commit
+cd ai-coding-java-refactoring
 claude
 ```
 

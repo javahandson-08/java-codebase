@@ -33,7 +33,8 @@ Check out the starting point and give Claude Code the two prompts from [SESSION.
 
 ```bash
 git checkout df5f233 -- claude-code-first-session
-cd claude-code-first-session
+mv claude-code-first-session ai-coding-first-session   # the folder had its old name at that commit
+cd ai-coding-first-session
 claude
 ```
 
