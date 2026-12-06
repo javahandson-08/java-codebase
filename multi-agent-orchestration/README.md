@@ -88,9 +88,9 @@ Every fact in that answer came from a tool call. The model did not invent any of
 | `leaveRecordShowsStatusAndBalance`, `unknownLeaveRequestSaysSoInsteadOfGuessing` | The tools return facts, or say clearly that data is missing |
 | `askEndpointRunsTheWholeOrchestration` | Starts the full Spring Boot app with the fake model and calls `POST /api/hr/ask` |
 
-### One change from the article code: `shutdownNow()` instead of `try (executor)`
+### Why `shutdownNow()` instead of `try (executor)`
 
-The article puts the executor in a try-with-resources block. That has a hidden problem. `orTimeout()` stops *waiting* for a slow worker, but `executor.close()` then waits for every task to finish. So a stuck model call still holds the request, timeout or not.
+It is tempting to put the executor in a try-with-resources block. That has a hidden problem. `orTimeout()` stops *waiting* for a slow worker, but `executor.close()` then waits for every task to finish. So a stuck model call still holds the request, timeout or not.
 
 The test `slowWorkerTimesOutAndDoesNotHoldTheRequest` proves it. With `try (executor)` it fails: the request took **10.7 seconds** even though the timeout was 300 ms. With `executor.shutdownNow()` in a `finally` block, the stuck worker is interrupted and the request returns at once. You still want a read timeout on the HTTP client, as the article says, but this stops one slow worker from blocking the whole answer.
 
@@ -136,19 +136,6 @@ Recap: looked up the leave request, checked the policy and wrote a reply. Final 
 | `supervisorPicksAgentsAtRuntimeAndFinishesWithDone` | The planner picks lookup, policy, writer, then `done`: 4 planner calls |
 | `supervisorStopsAtMaxAgentInvocationsWhenThePlannerNeverSaysDone` | A planner that never says `done` is stopped after exactly 6 calls by `maxAgentsInvocations(6)` |
 | `ToolsTest` (3 tests) | The tools return facts or say that data is missing |
-
-## Payout example vs leave example
-
-The article uses a payout question ("Why is payout P-1042 delayed?"). This repo uses an employee leave request, because everyone knows how leave approval works. The structure is the same. Only the names change:
-
-| Article (payout) | Repo (leave) |
-|---|---|
-| `PayoutOrchestrator` | `LeaveOrchestrator` |
-| Payout status worker, Tool: Payout API | Leave record worker, Tool: Leave records |
-| Policy worker, Tool: Policy documents | Policy worker, Tool: Leave policy |
-| Bank reference worker, Tool: Bank logs | Approval worker, Tool: Approval logs |
-| `PayoutLookupAgent`, `payoutId`, `payoutStatus` | `LeaveLookupAgent`, `leaveRequestId`, `leaveStatus` |
-| `/api/support/ask` | `/api/hr/ask` |
 
 ## Break it on purpose
 
