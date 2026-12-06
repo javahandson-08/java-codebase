@@ -1,11 +1,11 @@
 # Session record
 
 - **Date:** 1 December 2026
-- **Claude Code:** 2.1.333, model `claude-opus-5-5`, run headless with `claude -p` and `--permission-mode acceptEdits`
+- **Assistant:** an AI coding assistant CLI, run headless with file edits auto-accepted
 - **Machine:** Windows 11, Oracle JDK 21.0.12.1, Maven 3.9.16
 - **Starting point:** 19 tests, all passing
 
-The prompts are copied exactly. Claude Code's replies are shortened, but nothing it said about behaviour has been left out. Turns, time and cost come from `--output-format json` (`total_cost_usd` is the API-priced cost of the run).
+The prompts are copied exactly. The assistant's replies are shortened, but nothing it said about behaviour has been left out. Turns, time and cost come from `--output-format json` (`total_cost_usd` is the API-priced cost of the run).
 
 ---
 
@@ -28,7 +28,7 @@ but do not change their assertions.
 
 **Run:** 13 turns, 48 s, $0.33. Tools allowed: read and edit only.
 
-**What Claude Code did:**
+**What the assistant did:**
 - Extracted the five methods, and `registerCustomer` became six lines.
 - **Added a sixth helper, `normalizeEmail(String)`, and said why.** The signatures in my prompt don't fit the code. `persistCustomer(RegistrationRequest req)` gets the raw request, not the trimmed, lower-cased email the original method saved. Moving the code as asked would have saved `"  Alice@Example.COM "` instead of `"alice@example.com"`. It kept my signatures and calls the helper in both places. It also named the alternative: give `persistCustomer` an extra parameter.
 - Left the tests unchanged, because they only use the public method.
@@ -61,7 +61,7 @@ Do not touch classes that have additional behavior beyond simple data holding.
 
 **Run:** 21 turns, 45 s, $0.33. Tools allowed: read, edit, and `Bash(mvn:*)`.
 
-**What Claude Code did:**
+**What the assistant did:**
 
 | Class | Result | Its reason |
 |---|---|---|
