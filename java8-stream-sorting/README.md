@@ -1,6 +1,6 @@
 # Sorting Streams in Java 8
 
-Runnable code for the article [Java Stream sorted(): Sort by Field, Reverse, Multiple Fields](https://javahandson.com/sorting-streams-in-java-8/) on javahandson.com.
+Runnable code for the article [Sorting Streams in Java 8: sorted(), Reverse, Multiple Fields](https://javahandson.com/sorting-streams-in-java-8/) on javahandson.com.
 
 Every sort in the article is one method here, run against the same seven employees, with a test that pins down the exact output. The code compiles with `--release 8`, so it uses only Java 8 APIs (`Collectors.toList()`, no records).
 
